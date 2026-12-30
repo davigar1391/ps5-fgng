@@ -513,22 +513,25 @@ const char *ng_inject_title(void)
 /* 1 when the game's register import at `base` has the shape profile g's version gives it: the 6-byte jmp through its
  * slot at g's place. Each version has its own place (01.002.001 0x8f678e0, 01.003.001 0x8ec78d0); the bytes are the
  * game's code, there from the moment its program is mapped */
-static int register_shape(const struct ng_game *g, pid_t pid, uint64_t base)
+static int register_shape(const struct ng_game *g, pid_t pid, uint64_t base, int *code_seen)
 {
     uint8_t jump[6];
     int32_t rel;
     if (!g->register_stub || rd(pid, base + g->register_stub, jump, 6) != 0)
         return 0;
+    if (code_seen)
+        for (unsigned i = 0; i < sizeof jump; i++)
+            *code_seen |= jump[i] != 0;
     memcpy(&rel, jump + 2, 4);
     return jump[0] == 0xff && jump[1] == 0x25 && base + g->register_stub + 6 + (int64_t)rel == base + g->register_slot;
 }
 
 /* Of the profiles that name `title`, the one whose version the running program is: the one whose register import has
  * its shape (register_shape). NULL while the program is not mapped yet, or when it is no version NG knows */
-static const struct ng_game *version_of(const char *title, pid_t pid, uint64_t base)
+static const struct ng_game *version_of(const char *title, pid_t pid, uint64_t base, int *code_seen)
 {
     for (unsigned g = 0; base && g < ng_game_count; g++)
-        if (ng_game_has_title(ng_games[g], title) && register_shape(ng_games[g], pid, base))
+        if (ng_game_has_title(ng_games[g], title) && register_shape(ng_games[g], pid, base, code_seen))
             return ng_games[g];
     return NULL;
 }
@@ -593,7 +596,7 @@ static pid_t find_game(const struct ng_game **game)
     free(buf);
     if (found) { /* the version's own profile once the program is mapped (version_of), the title's first until then */
         const uint64_t base = proc_ok(found) ? (uint64_t)kernel_dynlib_mapbase_addr(found, 0) : 0;
-        const struct ng_game *v = version_of(found_title, found, base);
+        const struct ng_game *v = version_of(found_title, found, base, NULL);
         *game = v ? v : first_of(found_title);
     }
     return found;
@@ -1134,6 +1137,7 @@ int ng_inject_launch(struct ng_launch_result *r, unsigned wait_seconds, int (*wa
     struct ng_launch l;
     memset(&l, 0, sizeof l);
     int ready = 0, shape_ok = 0, foreign = 0, hold_fails = 0;
+    int code_seen = 0; /* one read of the game's code came back whole and not all zero */
     unsigned t = 0;
     ng_bb_nosync("launch: about to look for the register import in pid %d", (int)pid);
 look:
@@ -1151,7 +1155,7 @@ look:
             continue;
         /* the version: the profile of the game's title whose register import is there (find_game had the title's first
          * while the program was not mapped yet) */
-        const struct ng_game *v = version_of(found_title, pid, base);
+        const struct ng_game *v = version_of(found_title, pid, base, &code_seen);
         shape_ok = v != NULL;
         if (!shape_ok)
             continue; /* not there yet, or another version: the loop's end tells */
@@ -1170,6 +1174,9 @@ look:
     }
     r->waited_ms = t;
     if (!ready) {
+        if (base && !code_seen) /* execute-only code (firmware 14.xx): says nothing about the game's version */
+            STOP(NG_INJ_OTHER_VERSION, "the game's code cannot be read here (every read was empty or all zero). Firmware 14.xx "
+                 "does this with a retail copy. Nothing of the game was changed");
         if (base && !shape_ok)
             STOP(NG_INJ_OTHER_VERSION, "%s is no version NG knows (its register import is not where %s has it)", found_title,
                  versions_of(found_title));
