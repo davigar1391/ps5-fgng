@@ -50,9 +50,9 @@ jobs:
           make -j"$(nproc)" gen shaders core loader check-release
           ls -lh build/release/ps5-fg-ng.elf build/debug/ps5-fg-ng.elf
 
-      - name: Run host tests (versions_test, patch_test, gametab_test, vrr_hold_test)
+      - name: Run host tests (versions_test, patch_test, gametab_test)
         run: |
-          make -j"$(nproc)" build/release/host/versions_test.ok build/release/host/patch_test.ok build/release/host/gametab_test.ok
+          make -j"$(nproc)" build/host/versions_test.ok build/release/host/patch_test.ok build/release/host/gametab_test.ok
 
       - name: Package ELF artifacts
         run: |
