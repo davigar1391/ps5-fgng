@@ -1,4 +1,4 @@
-name: Build FGNG 1.1.0
+name: Build FGNG 1.1.1
 
 on:
   push:
@@ -50,20 +50,20 @@ jobs:
           make -j"$(nproc)" gen shaders core loader check-release
           ls -lh build/release/ps5-fg-ng.elf build/debug/ps5-fg-ng.elf
 
-      - name: Run host tests (versions_test, patch_test, gametab_test)
+      - name: Run host tests (versions_test, patch_test, gametab_test, inject_test)
         run: |
-          make -j"$(nproc)" HOSTCC=clang build/host/versions_test.ok build/release/host/patch_test.ok build/release/host/gametab_test.ok
+          make -j"$(nproc)" HOSTCC=clang build/host/versions_test.ok build/release/host/patch_test.ok build/release/host/gametab_test.ok build/release/host/inject_test.ok
 
       - name: Package ELF artifacts
         run: |
           mkdir -p dist
-          cp build/release/ps5-fg-ng.elf dist/ps5-fg-ng-1.1.0.elf
-          cp build/debug/ps5-fg-ng.elf dist/ps5-fg-ng-1.1.0-debug.elf
+          cp build/release/ps5-fg-ng.elf dist/ps5-fg-ng-1.1.1.elf
+          cp build/debug/ps5-fg-ng.elf dist/ps5-fg-ng-1.1.1-debug.elf
           sha256sum dist/* > dist/SHA256SUMS.txt
           cat dist/SHA256SUMS.txt
 
       - name: Upload ELF artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: ps5-fg-ng-1.1.0
+          name: ps5-fg-ng-1.1.1
           path: dist/

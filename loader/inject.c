@@ -2195,7 +2195,8 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
         misses = 0;
         ng_vrr_hold(&s); /* the folders an LFC payload reads (loader/vrr_hold.h); nothing here waits for them */
         if (s.state == NG_ST_LOADED && !s.go) {
-            if (s.image_sum != image_sum) {
+            const int copy_in = s.stay && s.image_sum == 0;
+            if (!copy_in && s.image_sum != image_sum) {
                 code = NG_INJ_CORE;
                 snprintf(r->why, sizeof r->why, "the game read a different core image than the loader wrote");
                 break;
@@ -2204,7 +2205,8 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
              * ng_access_region_ok): a damaged block must not change the protection of a wrong part of the game's map */
             const uint64_t region_bytes = (head->memory_bytes + 0x1ffff) & ~0x1ffffull;
             if (!ng_access_region_ok(s.region, s.region_bytes, region_bytes, 0x20000, base, base + game->image_end,
-                                     shared_at, shared_at + game->shared_bytes)) {
+                                     shared_at, shared_at + game->shared_bytes) ||
+                (uint64_t)ng_core_img_len > region_bytes) {
                 ng_bb("probe: the core's memory at %#llx (%#llx bytes) is not the range the loader asked for: not made "
                       "executable", (unsigned long long)s.region, (unsigned long long)s.region_bytes);
                 code = NG_INJ_CORE;
@@ -2215,8 +2217,8 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
              * stopped and still alive, whose proc in the SDK's cache is the system's, and the core's first word read
              * back after it (crash1.json change 8). A game that does not stop in time runs on: tried again on a later
              * pass, three times, then the core is taken out the usual way (the stop request and the unhook below) */
-            ng_bb("probe: the core is loaded; about to stop pid %d to make its memory at %#llx executable", (int)pid,
-                  (unsigned long long)s.region);
+            ng_bb("probe: the core is loaded%s; about to stop pid %d to make its memory at %#llx executable",
+                  copy_in ? " (sandbox without /data: loader copy-in)" : "", (int)pid, (unsigned long long)s.region);
             const int held_core = hold(pid, pid_start);
             if (held_core == NG_INJ_GAME_GONE) {
                 bb_gone(pid, "at the stop for the core's memory");
@@ -2232,9 +2234,16 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
                 snprintf(r->why, sizeof r->why, "the game could not be stopped to make the core's memory executable");
                 break;
             }
-            ng_bb_nosync("probe: stopped; about to make the core's memory executable");
+            ng_bb_nosync("probe: stopped; about to %smake the core's memory executable",
+                         copy_in ? "copy the core image in and " : "");
+            const int copied = !copy_in ||
+                               (wr(pid, s.region, ng_core_img, ng_core_img_len) == 0 &&
+                                wr(pid, shared_at + offsetof(struct ng_shared, image_sum), &image_sum,
+                                   sizeof image_sum) == 0);
+            if (copy_in && copied)
+                s.image_sum = image_sum;
             uint64_t first = 0;
-            const int made = proc_held(pid) &&
+            const int made = copied && proc_held(pid) &&
                              kernel_mprotect(pid, (intptr_t)s.region, region_bytes, PROT_READ | PROT_WRITE | PROT_EXEC) == 0;
             const int seen = made && rd(pid, s.region, &first, 8) == 0 && first == head->magic;
             /* the word that lets the core run goes in within the same stop: the system's debugger call was seen to
@@ -2242,10 +2251,17 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
              * the pass came back here without end, with the game stopped most of the time */
             const uint32_t go = 1;
             const int told = seen && wr(pid, shared_at + offsetof(struct ng_shared, go), &go, sizeof go) == 0;
-            ng_bb_nosync("probe: about to resume pid %d (memory made executable %d, read back %d, told to go %d)", (int)pid,
-                         made, seen, told);
+            ng_bb_nosync("probe: about to resume pid %d (copied %d, memory made executable %d, read back %d, told to go %d)",
+                         (int)pid, copied, made, seen, told);
             resume(pid);
             ng_bb("probe: resumed pid %d", (int)pid);
+            if (!copied) {
+                ng_bb("probe: the core image could not be written into the game (the system's call said %d, errno %d, "
+                      "read back failed %d)", acc.fail_said, acc.fail_errno, acc.fail_back);
+                code = NG_INJ_CORE;
+                snprintf(r->why, sizeof r->why, "the core image could not be written into the game");
+                break;
+            }
             if (!seen) {
                 code = NG_INJ_CORE;
                 snprintf(r->why, sizeof r->why, made ? "the core's memory could not be read back after it was made executable"
