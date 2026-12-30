@@ -52,7 +52,7 @@ jobs:
 
       - name: Run host tests (versions_test, patch_test, gametab_test)
         run: |
-          make -j"$(nproc)" build/host/versions_test.ok build/release/host/patch_test.ok build/release/host/gametab_test.ok
+          make -j"$(nproc)" HOSTCC=clang build/host/versions_test.ok build/release/host/patch_test.ok build/release/host/gametab_test.ok
 
       - name: Package ELF artifacts
         run: |
