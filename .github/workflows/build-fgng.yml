@@ -1,0 +1,69 @@
+name: Build FGNG 1.1.0
+
+on:
+  push:
+    branches: [ "build/v1.1" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout ps5-fgng
+        uses: actions/checkout@v4
+
+      - name: Install base dependencies and LLVM 21
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential python3 python3-mako python3-yaml unzip curl git ccache \
+            glslang-tools spirv-tools wget gnupg lsb-release software-properties-common \
+            ca-certificates bison flex
+          wget -qO /tmp/llvm.sh https://apt.llvm.org/llvm.sh
+          chmod +x /tmp/llvm.sh
+          sudo /tmp/llvm.sh 21
+          echo "/usr/lib/llvm-21/bin" >> "$GITHUB_PATH"
+
+      - name: Verify LLVM and shader tools
+        run: |
+          clang --version
+          ld.lld --version
+          llvm-objcopy --version
+          glslangValidator --version
+          spirv-opt --version
+
+      - name: Build opengnm-psbc (PSBC_DIR)
+        run: |
+          git clone --depth=1 https://github.com/darkxex/ps5-opengl.git /tmp/ps5-opengl
+          cd /tmp/ps5-opengl
+          python3 tools/fetch-sources.py
+          bash toolchain/build-opengnm-psbc.sh
+          echo "PSBC_DIR=/tmp/ps5-opengl/third_party/opengnm-psbc" >> "$GITHUB_ENV"
+
+      - name: Prepare PS5 Payload SDK (v0.50 + FW 14.40 crt1.o)
+        run: |
+          python3 tools/prepare_loader_sdk.py /tmp/ps5-payload-sdk
+          echo "PS5_PAYLOAD_SDK=/tmp/ps5-payload-sdk" >> "$GITHUB_ENV"
+
+      - name: Build FGNG (gen, shaders, core, loader, check-release)
+        run: |
+          make -j"$(nproc)" gen shaders core loader check-release
+          ls -lh build/release/ps5-fg-ng.elf build/debug/ps5-fg-ng.elf
+
+      - name: Run host tests (versions_test, patch_test, gametab_test, vrr_hold_test)
+        run: |
+          make -j"$(nproc)" build/release/host/versions_test.ok build/release/host/patch_test.ok build/release/host/gametab_test.ok
+
+      - name: Package ELF artifacts
+        run: |
+          mkdir -p dist
+          cp build/release/ps5-fg-ng.elf dist/ps5-fg-ng-1.1.0.elf
+          cp build/debug/ps5-fg-ng.elf dist/ps5-fg-ng-1.1.0-debug.elf
+          sha256sum dist/* > dist/SHA256SUMS.txt
+          cat dist/SHA256SUMS.txt
+
+      - name: Upload ELF artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ps5-fg-ng-1.1.0
+          path: dist/
